@@ -4,6 +4,10 @@ from tkinter import ttk, messagebox, filedialog
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+import os
+import subprocess
+import sys
+import time
 
 PRIMARY = "#2c3e50"
 ACCENT  = "#3498db"
@@ -31,11 +35,19 @@ try:
 except ImportError:
     REPORTLAB_AVAILABLE = False
 
+try:
+    import pyperclip
+    import pyautogui
+    AUTOMATION_AVAILABLE = True
+except ImportError:
+    AUTOMATION_AVAILABLE = False
+
 
 class InvoicesTab:
-    """Invoice generation + draft/final + Professional Letterhead PDF."""
+    """Invoice generation + draft/final + Letterhead PDF + WhatsApp share."""
 
     LETTERHEAD_FOLDER = "letterhead"
+    PDF_OUTPUT_FOLDER = "invoices_pdf"
 
     def __init__(self, parent, api, on_change=None):
         self.parent = parent
@@ -189,6 +201,12 @@ class InvoicesTab:
                   padx=14, pady=5, cursor="hand2",
                   command=self._generate_pdf).pack(side=tk.LEFT, padx=(0, 6))
 
+        tk.Button(action_frame, text="🟢  WhatsApp",
+                  bg="#25D366", fg="white",
+                  font=("Segoe UI", 9, "bold"), relief=tk.FLAT,
+                  padx=14, pady=5, cursor="hand2",
+                  command=self._whatsapp_share_invoice).pack(side=tk.LEFT, padx=(0, 6))
+
         tk.Button(action_frame, text="🧹  New / Clear",
                   bg="#95a5a6", fg="white",
                   font=("Segoe UI", 9, "bold"), relief=tk.FLAT,
@@ -205,7 +223,7 @@ class InvoicesTab:
         draft_header.pack(fill=tk.X, pady=(0, 4))
 
         tk.Label(draft_header,
-                 text="Double-click EDIT (final bhi unlock ho jayegi)  •  Right-click for more",
+                 text="Select an invoice → Generate PDF / WhatsApp  •  Double-click EDIT  •  Right-click for more",
                  bg=BG, fg="#7f8c8d", font=("Segoe UI", 8)).pack(side=tk.LEFT)
 
         tk.Button(draft_header, text="🔄  Refresh",
@@ -243,6 +261,8 @@ class InvoicesTab:
                                       command=self._edit_selected_draft)
         self.context_menu.add_command(label="📄  Generate PDF",
                                       command=self._pdf_selected_draft)
+        self.context_menu.add_command(label="🟢  Send on WhatsApp",
+                                      command=self._whatsapp_selected_draft)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="🗑️  Delete",
                                       command=self._delete_selected_draft)
@@ -288,6 +308,18 @@ class InvoicesTab:
                 ),
                 tags=tags
             )
+
+    # ==================================================
+    # HELPER — Selected invoice ID
+    # ==================================================
+    def _get_selected_invoice_id(self):
+        sel = self.draft_tree.selection()
+        if not sel:
+            return None
+        try:
+            return int(sel[0])
+        except (ValueError, IndexError):
+            return None
 
     # ==================================================
     # ITEM ACTIONS
@@ -472,7 +504,7 @@ class InvoicesTab:
         self.btn_save.config(text="💾  Save as Draft")
 
     # ==================================================
-    # DRAFT ACTIONS — EDIT ALLOWED EVEN IF FINAL
+    # DRAFT ACTIONS
     # ==================================================
     def _show_context_menu(self, event):
         sel = self.draft_tree.identify_row(event.y)
@@ -578,6 +610,8 @@ class InvoicesTab:
     def _pdf_selected_draft(self):
         sel = self.draft_tree.selection()
         if not sel:
+            messagebox.showwarning("No Selection",
+                                   "Pehle drafts table mein invoice select karein")
             return
         try:
             inv_id = int(sel[0])
@@ -592,39 +626,48 @@ class InvoicesTab:
                                  "pip install reportlab")
             return
 
-        if invoice_id is None:
-            if not self.customer_combo.get() or not self.items:
-                messagebox.showwarning("Incomplete",
-                                       "Pehle invoice save karein ya fields fill karein")
-                return
-            try:
-                cid = int(self.customer_combo.get().split(" - ")[0])
-            except (ValueError, IndexError):
-                return
-            date = self.date_entry.get().strip() or datetime.now().strftime("%d-%m-%Y")
-            sub, disc, grand = self._get_totals()
-            inv_no = self.inv_no_var.get().strip()
-            try:
-                if self.editing_invoice_id is None:
-                    inv_id, final_no, total = self.api.create_invoice(
-                        customer_id=cid, items=self.items,
-                        paid_amount=0, notes="", discount=disc,
-                        invoice_no=inv_no, date=date)
-                else:
-                    self.api.update_invoice(
-                        self.editing_invoice_id, customer_id=cid,
-                        items=self.items, discount=disc,
-                        invoice_no=inv_no, date=date)
-                    inv_id = self.editing_invoice_id
-                self._clear_form()
-                self._load_drafts()
-                self.on_change()
-                invoice_id = inv_id
-            except Exception as e:
-                messagebox.showerror("Error", str(e))
-                return
+        if invoice_id is not None:
+            self._build_pdf(invoice_id)
+            return
 
-        self._build_pdf(invoice_id)
+        sel_id = self._get_selected_invoice_id()
+        if sel_id is not None:
+            self._build_pdf(sel_id)
+            return
+
+        if not self.customer_combo.get() or not self.items:
+            messagebox.showwarning(
+                "Nothing to Generate",
+                "Drafts table se koi invoice select karein\n"
+                "YA form mein customer + items add karein")
+            return
+
+        try:
+            cid = int(self.customer_combo.get().split(" - ")[0])
+        except (ValueError, IndexError):
+            return
+        date = self.date_entry.get().strip() or datetime.now().strftime("%d-%m-%Y")
+        sub, disc, grand = self._get_totals()
+        inv_no = self.inv_no_var.get().strip()
+
+        try:
+            if self.editing_invoice_id is None:
+                inv_id, final_no, total = self.api.create_invoice(
+                    customer_id=cid, items=self.items,
+                    paid_amount=0, notes="", discount=disc,
+                    invoice_no=inv_no, date=date)
+            else:
+                self.api.update_invoice(
+                    self.editing_invoice_id, customer_id=cid,
+                    items=self.items, discount=disc,
+                    invoice_no=inv_no, date=date)
+                inv_id = self.editing_invoice_id
+            self._clear_form()
+            self._load_drafts()
+            self.on_change()
+            self._build_pdf(inv_id)
+        except Exception as e:
+            messagebox.showerror("Error", str(e))
 
     def _find_letterhead(self):
         folder = Path(self.LETTERHEAD_FOLDER)
@@ -669,17 +712,7 @@ class InvoicesTab:
             messagebox.showerror("PDF Error", str(e))
 
     def _create_pdf_professional(self, filepath, invoice, items, customer, letterhead_path):
-        """
-        Professional PDF:
-        - Modern '' label + 'BILLING INVOICE' bold title + accent line
-        - BILL TO blue bar (left) + INVOICE NO + DATE blue bar (right)
-        - Company name (uppercase) below BILL TO
-        - Items table with full borders (dynamic rows, no filler)
-        - Bottom: Note (left) + Totals (right)
-        - Disclaimer: computer-generated, no signature required
-        - No footer text
-        - Letterhead as full-page background
-        """
+        """Professional PDF — modern title, dynamic table, letterhead."""
         from reportlab.lib.pagesizes import A4
         from reportlab.lib import colors
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -715,10 +748,8 @@ class InvoicesTab:
             canvas.saveState()
             canvas.drawImage(
                 ImageReader(letterhead_path),
-                0, 0,
-                width=page_w, height=page_h,
-                mask="auto",
-                preserveAspectRatio=False,
+                0, 0, width=page_w, height=page_h,
+                mask="auto", preserveAspectRatio=False,
             )
             canvas.restoreState()
 
@@ -737,7 +768,6 @@ class InvoicesTab:
         styles = getSampleStyleSheet()
         col_w = page_w - 2 * side_margin
 
-        # ---- Styles ----
         style_bar_white = ParagraphStyle(
             "BarW", parent=styles["Normal"],
             fontSize=9.5, fontName="Helvetica-Bold",
@@ -781,9 +811,7 @@ class InvoicesTab:
             fontSize=11.5, fontName="Helvetica-Bold",
             textColor=TEXT_DARK, alignment=TA_RIGHT, leading=16)
 
-        # ==================================================
-        # 1) MODERN TITLE — "INVOICE" label + "BILLING INVOICE" bold + accent
-        # ==================================================
+        # ---- Modern title ----
         story.append(Paragraph(
             '<font color="#7f8c8d"><b>I N V O I C E</b></font>',
             ParagraphStyle("InvLabel", parent=styles["Normal"],
@@ -791,7 +819,6 @@ class InvoicesTab:
                            textColor=TEXT_MUTED,
                            alignment=TA_CENTER, leading=12)))
         story.append(Spacer(1, 1 * mm))
-
         story.append(Paragraph(
             '<b>BILLING INVOICE</b>',
             ParagraphStyle("InvTitle", parent=styles["Normal"],
@@ -800,14 +827,8 @@ class InvoicesTab:
                            alignment=TA_CENTER, leading=24)))
         story.append(Spacer(1, 2.5 * mm))
 
-        # Centered blue accent line (30% width)
-        accent_line = Table(
-            [[""]],
-            colWidths=[col_w * 0.30],
-            rowHeights=[2])
-        accent_line.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), BRAND_BLUE),
-        ]))
+        accent_line = Table([[""]], colWidths=[col_w * 0.30], rowHeights=[2])
+        accent_line.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), BRAND_BLUE)]))
         accent_wrap = Table([["", accent_line, ""]],
                             colWidths=[col_w * 0.35, col_w * 0.30, col_w * 0.35])
         accent_wrap.setStyle(TableStyle([
@@ -820,9 +841,7 @@ class InvoicesTab:
         story.append(accent_wrap)
         story.append(Spacer(1, 4 * mm))
 
-        # ==================================================
-        # 2) BILL TO + INVOICE NO + DATE (blue bars)
-        # ==================================================
+        # ---- Bill To + Invoice No + Date ----
         billto_bar = Table(
             [[Paragraph("BILL TO:", style_bar_white)]],
             colWidths=[col_w * 0.50])
@@ -892,9 +911,7 @@ class InvoicesTab:
         story.append(vals_row)
         story.append(Spacer(1, 5 * mm))
 
-        # ==================================================
-        # 3) ITEMS TABLE — DYNAMIC (NO FILLER ROWS)
-        # ==================================================
+        # ---- Items table (dynamic) ----
         header_cells = [
             Paragraph("Sr No", style_bar_white_c),
             Paragraph("Item Description", style_bar_white),
@@ -945,9 +962,7 @@ class InvoicesTab:
         story.append(item_table)
         story.append(Spacer(1, 8 * mm))
 
-        # ==================================================
-        # 4) BOTTOM — Note (left) + Totals (right)
-        # ==================================================
+        # ---- Bottom: Note + Totals ----
         discount = subtotal - (invoice.get("total_amount") or 0)
         if discount < 0:
             discount = 0
@@ -968,9 +983,7 @@ class InvoicesTab:
             [Paragraph("Total", style_tot_grand_lbl),
              Paragraph(f"Rs {grand:,.2f}", style_tot_grand_val)],
         ]
-        tot_table = Table(
-            tot_data,
-            colWidths=[col_w * 0.20, col_w * 0.20])
+        tot_table = Table(tot_data, colWidths=[col_w * 0.20, col_w * 0.20])
         tot_table.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("LEFTPADDING", (0, 0), (-1, -1), 4),
@@ -994,9 +1007,7 @@ class InvoicesTab:
         story.append(bottom_row)
         story.append(Spacer(1, 8 * mm))
 
-        # ==================================================
-        # 5) DISCLAIMER — computer-generated, no signature
-        # ==================================================
+        # ---- Disclaimer ----
         disclaimer = Paragraph(
             '<i>This is a computer-generated invoice slip and does not '
             'require a physical signature.</i>',
@@ -1007,3 +1018,216 @@ class InvoicesTab:
         story.append(disclaimer)
 
         doc.build(story)
+
+    # ==================================================
+    # WHATSAPP SHARE — INVOICE
+    # ==================================================
+    def _whatsapp_selected_draft(self):
+        sel = self.draft_tree.selection()
+        if not sel:
+            messagebox.showwarning("No Selection",
+                                   "Pehle drafts table mein invoice select karein")
+            return
+        try:
+            inv_id = int(sel[0])
+        except (ValueError, IndexError):
+            return
+        self._whatsapp_send_invoice(invoice_id=inv_id)
+
+    def _whatsapp_share_invoice(self):
+        if not REPORTLAB_AVAILABLE:
+            messagebox.showerror("Missing Library",
+                                 "PDF ke liye reportlab chahiye:\n\npip install reportlab")
+            return
+
+        sel_id = self._get_selected_invoice_id()
+        if sel_id is not None:
+            self._whatsapp_send_invoice(invoice_id=sel_id)
+            return
+
+        if self.editing_invoice_id is not None:
+            self._whatsapp_send_invoice(invoice_id=self.editing_invoice_id)
+            return
+
+        if not self.customer_combo.get() or not self.items:
+            messagebox.showwarning(
+                "Nothing to Send",
+                "Drafts table se koi invoice select karein\n"
+                "YA form mein customer + items add karein")
+            return
+
+        try:
+            cid = int(self.customer_combo.get().split(" - ")[0])
+        except (ValueError, IndexError):
+            return
+        date = self.date_entry.get().strip() or datetime.now().strftime("%d-%m-%Y")
+        sub, disc, grand = self._get_totals()
+        inv_no = self.inv_no_var.get().strip()
+
+        try:
+            inv_id, final_no, total = self.api.create_invoice(
+                customer_id=cid, items=self.items,
+                paid_amount=0, notes="", discount=disc,
+                invoice_no=inv_no, date=date)
+            self._clear_form()
+            self._load_drafts()
+            self.on_change()
+            self._whatsapp_send_invoice(invoice_id=inv_id)
+        except Exception as e:
+            messagebox.showerror("Error", str(e))
+
+    def _whatsapp_send_invoice(self, invoice_id):
+        """Auto-save PDF + verify + WhatsApp Desktop send."""
+        if not REPORTLAB_AVAILABLE:
+            messagebox.showerror("Missing Library",
+                                 "PDF ke liye reportlab chahiye:\n\npip install reportlab")
+            return
+
+        invoice = self.api.get_invoice(invoice_id)
+        if not invoice:
+            messagebox.showerror("Error", "Invoice not found")
+            return
+        items = self.api.get_invoice_items(invoice_id)
+        customer = self.api.get_customer(invoice["customer_id"])
+        if not customer:
+            messagebox.showerror("Error", "Customer not found")
+            return
+
+        lh = self._find_letterhead()
+        if not lh:
+            messagebox.showwarning(
+                "Letterhead Missing",
+                f"Letterhead image nahi mili!\n\n"
+                f"Path: {Path(self.LETTERHEAD_FOLDER).absolute()}\n\n"
+                f"Letterhead folder mein 'letterhead.png' (ya .jpg) rakhein.")
+            return
+
+        # ---- Auto-save PDF ----
+        out_dir = Path(self.PDF_OUTPUT_FOLDER).resolve()
+        out_dir.mkdir(exist_ok=True)
+        safe_name = "".join(ch for ch in invoice["invoice_no"]
+                            if ch.isalnum() or ch in "_-").strip() or "invoice"
+        fp = str((out_dir / f"{safe_name}.pdf").resolve())
+
+        try:
+            self._create_pdf_professional(fp, invoice, items, customer, lh)
+        except Exception as e:
+            messagebox.showerror("PDF Error", str(e))
+            return
+
+        # ---- Verify PDF exists & has content ----
+        if not os.path.exists(fp):
+            messagebox.showerror("PDF Error", f"PDF file nahi bani:\n{fp}")
+            return
+        file_size = os.path.getsize(fp)
+        if file_size < 500:
+            messagebox.showerror(
+                "PDF Empty",
+                f"PDF file khali hai ({file_size} bytes).\n"
+                f"Letterhead ya items check karein.\n\n"
+                f"Path: {fp}")
+            return
+
+        # ---- Phone check ----
+        if not AUTOMATION_AVAILABLE:
+            messagebox.showwarning(
+                "Missing Library",
+                "WhatsApp automation ke liye:\n\n"
+                "pip install pyperclip pyautogui\n\n"
+                f"PDF saved at: {fp}")
+            return
+
+        phone = (customer.get("phone") or "").strip()
+        if not phone:
+            messagebox.showwarning(
+                "No Phone",
+                "Customer ka phone number nahi hai.\n"
+                "Customers tab se add karein.\n\n"
+                f"PDF save ho gayi: {fp}")
+            return
+
+        digits = "".join(ch for ch in phone if ch.isdigit())
+        if digits.startswith("0") and len(digits) == 11:
+            digits = "92" + digits[1:]
+        elif digits.startswith("3") and len(digits) == 10:
+            digits = "92" + digits
+
+        # ---- Confirmation ----
+        if not messagebox.askyesno(
+            "Send on WhatsApp",
+            f"WhatsApp Desktop pe invoice bhejein:\n\n"
+            f"Invoice: {invoice['invoice_no']}\n"
+            f"Customer: {customer['company_name']}\n"
+            f"Phone: +{digits}\n"
+            f"Total: Rs. {invoice['total_amount']:,.2f}\n"
+            f"PDF: {Path(fp).name}  ({file_size:,} bytes)\n\n"
+            f"⚠ 2-3 seconds wait karein — koi key na dabayein.\n\n"
+            f"Continue?"):
+            return
+
+        # ---- WhatsApp Desktop automation ----
+        try:
+            pyperclip.copy(digits)
+
+            whatsapp_paths = [
+                os.path.expandvars(r"%LOCALAPPDATA%\Programs\WhatsApp\WhatsApp.exe"),
+                os.path.expandvars(r"%LOCALAPPDATA%\WhatsApp\WhatsApp.exe"),
+                r"C:\Program Files\WhatsApp\WhatsApp.exe",
+                r"C:\Program Files (x86)\WhatsApp\WhatsApp.exe",
+            ]
+            launched = False
+            for wp in whatsapp_paths:
+                if os.path.exists(wp):
+                    os.startfile(wp)
+                    launched = True
+                    break
+            if not launched:
+                try:
+                    os.startfile("whatsapp:")
+                except Exception:
+                    subprocess.Popen(["start", "whatsapp:"], shell=True)
+
+            time.sleep(3)
+            pyautogui.hotkey("ctrl", "n")
+            time.sleep(1.5)
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(1.5)
+            pyautogui.press("enter")
+            time.sleep(2)
+
+            # ---- Copy PDF file to clipboard (robust method) ----
+            fp_win = str(Path(fp).resolve())
+            ps_script = (
+                'Add-Type -AssemblyName System.Windows.Forms; '
+                '$files = New-Object System.Collections.Specialized.StringCollection; '
+                f'$files.Add("{fp_win}"); '
+                '[System.Windows.Forms.Clipboard]::SetFileDropList($files)'
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True, text=True, timeout=10)
+            time.sleep(0.7)
+
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(2.5)
+            pyautogui.press("enter")
+            time.sleep(1)
+
+            messagebox.showinfo(
+                "WhatsApp Send Triggered",
+                f"Invoice {invoice['invoice_no']}\n"
+                f"Sent to: +{digits}\n\n"
+                f"PDF: {Path(fp).name}\n"
+                f"Size: {file_size:,} bytes\n\n"
+                f"⚠ Agar WhatsApp mein document attach nahi hua,\n"
+                f"to manually check karein ya paperclip icon use karein:\n"
+                f"PDF location: {fp}")
+
+        except Exception as e:
+            messagebox.showerror(
+                "WhatsApp Error",
+                f"Automation mein error:\n{e}\n\n"
+                f"Manual method:\n"
+                f"1. WhatsApp Desktop kholein\n"
+                f"2. Phone: +{digits}\n"
+                f"3. PDF attach karein: {fp}")

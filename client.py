@@ -836,3 +836,138 @@ class BillingClient:
         breakdown = self.db.fetchall(q2, tuple(p2))
 
         return rows, breakdown
+    
+
+    # ==================================================
+    # COMPANY LEDGER / TRANSACTIONS
+    # ==================================================
+    def get_company_transactions(self, customer_id, date_from=None, date_to=None):
+        """
+        Return unified list of transactions (invoices + payments) sorted by date.
+        Each item: {type, date, ref_no, description, debit, credit, amount}
+        - Invoice  -> debit (customer owes more)
+        - Payment  -> credit (customer paid)
+        Also computes running balance starting from opening.
+        """
+        customer = self.get_customer(customer_id)
+        if not customer:
+            return None, []
+
+        df = self._normalize_date_for_sql(date_from)
+        dt = self._normalize_date_for_sql(date_to)
+
+        transactions = []
+
+        # ---- Invoices ----
+        inv_q = """
+            SELECT id, invoice_no, date, total_amount, paid_amount, status, discount
+            FROM invoices WHERE customer_id=?
+        """
+        inv_p = [customer_id]
+        if df:
+            inv_q += " AND date >= ?"
+            inv_p.append(df)
+        if dt:
+            inv_q += " AND date <= ?"
+            inv_p.append(dt)
+        inv_q += " ORDER BY date, id"
+
+        invoices = self.db.fetchall(inv_q, tuple(inv_p))
+        for inv in invoices:
+            transactions.append({
+                "type": "invoice",
+                "date": inv["date"],
+                "ref_no": inv["invoice_no"],
+                "description": f"Invoice {inv['invoice_no']}"
+                               + (f" (Discount {inv['discount']:.2f})" if inv.get("discount") else ""),
+                "debit": inv["total_amount"] or 0,    # amount invoiced -> debit
+                "credit": 0,
+                "status": inv.get("status", "draft"),
+                "id": inv["id"],
+            })
+
+        # ---- Payments ----
+        pay_q = """
+            SELECT id, date, amount, payment_method, notes
+            FROM payments WHERE customer_id=?
+        """
+        pay_p = [customer_id]
+        if df:
+            pay_q += " AND date >= ?"
+            pay_p.append(df)
+        if dt:
+            pay_q += " AND date <= ?"
+            pay_p.append(dt)
+        pay_q += " ORDER BY date, id"
+
+        payments = self.db.fetchall(pay_q, tuple(pay_p))
+        for p in payments:
+            transactions.append({
+                "type": "payment",
+                "date": p["date"],
+                "ref_no": f"PAY-{p['id']}",
+                "description": f"Payment ({p.get('payment_method') or 'Cash'})"
+                               + (f" — {p['notes']}" if p.get("notes") else ""),
+                "debit": 0,
+                "credit": p["amount"] or 0,
+                "status": "",
+                "id": p["id"],
+            })
+
+        # Sort by date, then invoices before payments (same day)
+        transactions.sort(key=lambda t: (t["date"] or "", 0 if t["type"] == "invoice" else 1))
+
+        return customer, transactions
+
+    def get_company_ledger_summary(self, customer_id, date_from=None, date_to=None):
+        """Summary for company ledger: opening, invoiced, paid, net balance."""
+        customer = self.get_customer(customer_id)
+        if not customer:
+            return None
+
+        df = self._normalize_date_for_sql(date_from)
+        dt = self._normalize_date_for_sql(date_to)
+
+        # Opening balance (always from customer record)
+        opening = customer["opening_balance"] or 0
+        if customer["balance_type"] == "payable":
+            opening = -abs(opening)
+        else:
+            opening = abs(opening)
+
+        # Invoices in range
+        inv_q = "SELECT COALESCE(SUM(total_amount),0) AS s, COALESCE(SUM(paid_amount),0) AS p FROM invoices WHERE customer_id=?"
+        inv_p = [customer_id]
+        if df:
+            inv_q += " AND date >= ?"
+            inv_p.append(df)
+        if dt:
+            inv_q += " AND date <= ?"
+            inv_p.append(dt)
+        inv_row = self.db.fetchone(inv_q, tuple(inv_p))
+        invoiced = inv_row["s"]
+        inv_paid = inv_row["p"]
+
+        # Payments in range
+        pay_q = "SELECT COALESCE(SUM(amount),0) AS p FROM payments WHERE customer_id=?"
+        pay_p = [customer_id]
+        if df:
+            pay_q += " AND date >= ?"
+            pay_p.append(df)
+        if dt:
+            pay_q += " AND date <= ?"
+            pay_p.append(dt)
+        extra_payments = self.db.fetchone(pay_q, tuple(pay_p))["p"]
+
+        total_paid = inv_paid + extra_payments
+        net = opening + invoiced - total_paid
+
+        return {
+            "customer": customer,
+            "opening": opening,
+            "invoiced": invoiced,
+            "invoice_paid": inv_paid,
+            "extra_payments": extra_payments,
+            "total_paid": total_paid,
+            "net_balance": net,
+        }

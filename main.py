@@ -7,6 +7,7 @@ from products import ProductsTab
 from invoices import InvoicesTab
 from expenses import ExpensesTab
 from reports import ReportsTab
+from company_ledger import CompanyLedgerTab
 
 
 # ---- Theme colors ----
@@ -33,6 +34,7 @@ class BillingApp:
         self.invoices_tab = None
         self.expenses_tab = None
         self.reports_tab = None
+        self.company_ledger_tab = None
 
         self._setup_style()
         self._build_ui()
@@ -72,6 +74,7 @@ class BillingApp:
         self.tab_pay = ttk.Frame(self.nb)
         self.tab_exp = ttk.Frame(self.nb)
         self.tab_rep = ttk.Frame(self.nb)
+        self.tab_ledger = ttk.Frame(self.nb)
 
         self.nb.add(self.tab_dash, text="🏠 Dashboard")
         self.nb.add(self.tab_cust, text="👥 Customers")
@@ -80,6 +83,7 @@ class BillingApp:
         self.nb.add(self.tab_pay, text="💰 Customer Payments")
         self.nb.add(self.tab_exp, text="💸 Expenses")
         self.nb.add(self.tab_rep, text="📊 Reports")
+        self.nb.add(self.tab_ledger, text="🏢 Company Ledger")
 
         self._build_dashboard()
         self._build_customers()
@@ -94,6 +98,8 @@ class BillingApp:
             self.tab_exp, self.api, on_change=self._on_expense_change)
         self.reports_tab = ReportsTab(
             self.tab_rep, self.api, on_change=self._on_report_change)
+        self.company_ledger_tab = CompanyLedgerTab(
+            self.tab_ledger, self.api, on_change=self._on_ledger_change)
 
     def _on_product_change(self):
         pass
@@ -103,15 +109,22 @@ class BillingApp:
         self._refresh_dashboard()
         if self.payments_tab:
             self.payments_tab.refresh()
+        if self.company_ledger_tab:
+            self.company_ledger_tab.refresh()
 
     def _on_payment_change(self):
         self._load_customers()
         self._refresh_dashboard()
+        if self.company_ledger_tab:
+            self.company_ledger_tab.refresh()
 
     def _on_expense_change(self):
         self._refresh_dashboard()
 
     def _on_report_change(self):
+        pass
+
+    def _on_ledger_change(self):
         pass
 
     # ==================================================
@@ -307,6 +320,8 @@ class BillingApp:
             self._refresh_dashboard()
             if self.payments_tab:
                 self.payments_tab.refresh()
+            if self.company_ledger_tab:
+                self.company_ledger_tab.refresh()
         except ValueError as e:
             messagebox.showwarning("Not Saved", str(e))
         except Exception as e:
@@ -368,6 +383,8 @@ class BillingApp:
             self._load_customers()
             if self.payments_tab:
                 self.payments_tab.refresh()
+            if self.company_ledger_tab:
+                self.company_ledger_tab.refresh()
         except Exception as e:
             messagebox.showerror("Error", str(e))
 
@@ -406,6 +423,8 @@ class BillingApp:
             self._refresh_dashboard()
             if self.payments_tab:
                 self.payments_tab.refresh()
+            if self.company_ledger_tab:
+                self.company_ledger_tab.refresh()
         except Exception as e:
             messagebox.showerror("Cannot Delete", str(e))
 
@@ -463,6 +482,8 @@ class BillingApp:
             self._refresh_dashboard()
             if self.payments_tab:
                 self.payments_tab.refresh()
+            if self.company_ledger_tab:
+                self.company_ledger_tab.refresh()
         except Exception as e:
             messagebox.showerror("Error", str(e))
 
@@ -482,6 +503,8 @@ class BillingApp:
             self.expenses_tab.refresh()
         if self.reports_tab:
             self.reports_tab.refresh()
+        if self.company_ledger_tab:
+            self.company_ledger_tab.refresh()
 
 
 if __name__ == "__main__":
