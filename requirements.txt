@@ -1,0 +1,6 @@
+# ---- Core Libraries (required) ----
+reportlab>=4.0.0
+pillow>=10.0.0
+
+# ---- Build Tool ----
+pyinstaller>=6.0.0
